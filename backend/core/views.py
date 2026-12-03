@@ -24,6 +24,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from portal.models import Profile, new_username
+from portal.password_view import read_password, remember_password
 from portal.views import normalize_phone
 
 from . import telegram
@@ -155,6 +156,7 @@ class PublicExamRegistrationCreate(PublicView, APIView):
                     full_name=" ".join(serializer.validated_data["full_name"].split()),
                     note="Mock exam",
                 )
+                remember_password(profile, password)
             else:
                 ok = profile.role == "student" and authenticate(
                     request, username=profile.user.username, password=password
@@ -165,6 +167,7 @@ class PublicExamRegistrationCreate(PublicView, APIView):
                          "detail": "На этот номер уже есть кабинет. Введите пароль от него."},
                         status=status.HTTP_403_FORBIDDEN,
                     )
+                remember_password(profile, password)  # the password was just confirmed
                 if ExamRegistration.objects.filter(exam=exam, student=profile).exists():
                     return Response(
                         {"code": "ALREADY_REGISTERED", "detail": "Вы уже записаны на этот экзамен."},
@@ -511,6 +514,20 @@ class AdminExamRegistrationDetail(generics.RetrieveUpdateAPIView):
 
     serializer_class = AdminExamRegistrationSerializer
     queryset = ExamRegistration.objects.all()
+
+
+class AdminRegistrationPassword(APIView):
+    """GET /api/admin/exam-registrations/<id>/password/ — owner only.
+
+    {"password": "..."} or {"password": null} when it is not known yet."""
+
+    def get(self, request, pk):
+        if get_role(request.user) != "owner":
+            return Response({"detail": "Пароли студентов видит только владелец."}, status=403)
+        reg = get_object_or_404(ExamRegistration.objects.select_related("student__user"), pk=pk)
+        response = Response({"password": read_password(reg.student) if reg.student_id else None})
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class AdminStudentList(generics.ListAPIView):

@@ -861,3 +861,50 @@ class SupabaseSqlFileTests(APITestCase):
         migration = importlib.import_module("core.migrations.0007_analytics_students_news")
         sql_file = Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "004_analytics_students_news.sql"
         self.assertIn(migration.POSTGRES_SQL.strip(), sql_file.read_text(encoding="utf-8").replace(chr(13) + chr(10), chr(10)))
+
+
+class StudentPasswordViewTests(StaffMixin, APITestCase):
+    """Owners can read a mock student's password (encrypted copy); nobody else can."""
+
+    def setUp(self):
+        self.make_staff()
+        self.exam = make_exam(max_seats=5)
+        res = self.client.post("/api/exam-registrations/", reg_payload(self.exam), format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.reg = ExamRegistration.objects.get()
+        self.url = f"/api/admin/exam-registrations/{self.reg.id}/password/"
+
+    def test_owner_sees_password(self):
+        self.login("owner")
+        res = self.client.get(self.url)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["password"], "Stanford-2026!")
+        self.assertEqual(res["Cache-Control"], "no-store")
+
+    def test_editor_and_anonymous_are_refused(self):
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.login("editor")
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+
+    def test_stored_encrypted_not_plain(self):
+        stored = Profile.objects.get().password_view
+        self.assertTrue(stored)
+        self.assertNotIn("Stanford-2026!", stored)
+
+    def test_changed_password_shows_unknown_until_next_login(self):
+        profile = Profile.objects.get()
+        profile.user.set_password("Another-pass-77")
+        profile.user.save()
+        self.login("owner")
+        self.assertIsNone(self.client.get(self.url).data["password"])
+        self.client.logout()
+        res = self.client.post("/api/portal/login/", {"phone": "+998901234567", "password": "Another-pass-77"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.client.logout()
+        self.login("owner")
+        self.assertEqual(self.client.get(self.url).data["password"], "Another-pass-77")
+
+    def test_lists_never_contain_passwords(self):
+        self.login("owner")
+        for url in (f"/api/admin/exams/{self.exam.id}/registrations/", "/api/admin/mock-board/?tab=upcoming"):
+            self.assertNotIn("Stanford-2026!", self.client.get(url).content.decode())

@@ -31,6 +31,9 @@ class Profile(models.Model):
     # Students are approved at once. Teachers wait until staff tick this box.
     approved = models.BooleanField(default=False)
     created_at = models.DateTimeField(default=timezone.now)
+    # Encrypted readable copy of a mock-exam student's password, for owners in admin.html.
+    # See portal/password_view.py. Empty = unknown.
+    password_view = models.TextField(blank=True, default="", editable=False)
 
     class Meta:
         ordering = ["full_name"]

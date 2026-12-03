@@ -31,6 +31,7 @@ urlpatterns = [
     path("admin/news/<int:pk>/", views.AdminNewsDetail.as_view()),
     path("admin/analytics/", views.AdminAnalytics.as_view()),
     path("admin/mock-board/", views.AdminMockBoard.as_view()),
+    path("admin/exam-registrations/<int:pk>/password/", views.AdminRegistrationPassword.as_view()),
     path("admin/exam-registrations/<int:pk>/publish/", views.AdminPublishResult.as_view()),
     path("admin/exam-registrations/<int:pk>/unpublish/", views.AdminUnpublishResult.as_view()),
     path("admin/results/", views.AdminResultList.as_view()),

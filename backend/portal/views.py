@@ -27,6 +27,7 @@ from rest_framework.views import APIView
 from core import telegram
 
 from .models import Assignment, Book, Group, Lesson, Profile, Submission, new_username
+from .password_view import remember_password
 
 PENDING_MESSAGE = "Заявка преподавателя ещё на рассмотрении. Мы позвоним вам, когда аккаунт будет готов."
 
@@ -173,6 +174,8 @@ class LoginView(APIView):
             return Response({"detail": "Неверный телефон или пароль"}, status=400)
         if profile.role == "teacher" and not profile.approved:
             return Response({"detail": PENDING_MESSAGE}, status=403)
+        if profile.role == "student" and profile.mock_registrations.exists():
+            remember_password(profile, password)  # mock students: owners can see it in admin.html
         login(request, user)
         return Response(payload(user))
 

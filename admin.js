@@ -422,11 +422,48 @@ function boardTable(head, rows) {
 function boardEmpty(icon, title, text) {
   return `<div class="card"><div class="empty-state"><div class="icon">${icon}</div><h3>${title}</h3><p>${text}</p></div></div>`;
 }
+// ── Student passwords (owner only) ──
+// The portal password a student chose when signing up for a mock exam. The server sends
+// it only to owners, one student at a time, when this button is pressed. Hidden again
+// after 60 seconds.
+function pwButton(regId) {
+  if (!session || session.role !== 'owner') return '';
+  return `<br><button type="button" class="pw-btn" onclick="showStudentPassword(${regId}, this)">🔑 Пароль</button>`;
+}
+async function showStudentPassword(regId, btn) {
+  const { data, error } = await api('GET', 'admin/exam-registrations/' + regId + '/password/');
+  if (error) { showApiError(error); return; }
+  if (!btn.isConnected) return;
+  const box = document.createElement('span');
+  box.className = 'pw-shown';
+  const restore = () => { if (box.isConnected) box.replaceWith(btn); };
+  if (data.password) {
+    const code = document.createElement('code');
+    code.textContent = data.password; // plain text, never parsed as HTML
+    const copy = document.createElement('button');
+    copy.type = 'button'; copy.className = 'pw-btn'; copy.textContent = 'Копировать';
+    copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(data.password); toast('Пароль скопирован'); }
+      catch (e) { toast('Не удалось скопировать — выделите пароль вручную', 'error'); }
+    });
+    const hide = document.createElement('button');
+    hide.type = 'button'; hide.className = 'pw-btn'; hide.textContent = 'Скрыть';
+    hide.addEventListener('click', restore);
+    box.append(code, copy, hide);
+  } else {
+    box.classList.add('unknown');
+    box.textContent = 'Пароль неизвестен. Он появится, когда студент войдёт в кабинет или снова запишется на Mock.';
+  }
+  btn.replaceWith(box);
+  setTimeout(restore, 60000);
+}
+window.showStudentPassword = showStudentPassword;
+
 function whoCells(r) {
-  return `<td style="color:var(--text);font-weight:600">${esc(r.first_name || '—')}</td><td style="color:var(--text);font-weight:600">${esc(r.last_name || '—')}</td><td><a href="tel:${esc(r.phone)}" style="white-space:nowrap">${esc(r.phone)}</a></td>`;
+  return `<td style="color:var(--text);font-weight:600">${esc(r.first_name || '—')}</td><td style="color:var(--text);font-weight:600">${esc(r.last_name || '—')}</td><td><a href="tel:${esc(r.phone)}" style="white-space:nowrap">${esc(r.phone)}</a>${pwButton(r.id)}</td>`;
 }
 function studentCell(r) {
-  return `<td><span style="color:var(--text);font-weight:600">${esc(((r.first_name || '') + ' ' + (r.last_name || '')).trim() || '—')}</span><br><a href="tel:${esc(r.phone)}" style="font-size:.8rem;white-space:nowrap">${esc(r.phone)}</a></td>`;
+  return `<td><span style="color:var(--text);font-weight:600">${esc(((r.first_name || '') + ' ' + (r.last_name || '')).trim() || '—')}</span><br><a href="tel:${esc(r.phone)}" style="font-size:.8rem;white-space:nowrap">${esc(r.phone)}</a>${pwButton(r.id)}</td>`;
 }
 function scoreInputCell(r, band) {
   return `<td><input class="score-input" inputmode="decimal" data-band="${band}" value="${r[band] === null || r[band] === undefined ? '' : Number(r[band]).toFixed(1)}" placeholder="—" aria-label="${band}"/></td>`;
@@ -686,7 +723,7 @@ async function viewExamRegs(examId) {
         <tr data-row="${r.id}">
           <td><code style="background:var(--bg3);padding:3px 7px;border-radius:6px;font-size:.78rem;white-space:nowrap">${esc(r.ticket_no || '—')}</code></td>
           <td style="color:var(--text);font-weight:600">${esc(r.full_name || ((r.first_name || '') + ' ' + (r.last_name || '')))}</td>
-          <td><a href="tel:${esc(r.phone)}" style="font-weight:500;white-space:nowrap">${esc(r.phone)}</a></td>
+          <td><a href="tel:${esc(r.phone)}" style="font-weight:500;white-space:nowrap">${esc(r.phone)}</a>${pwButton(r.id)}</td>
           <td>${esc(genderLabels[r.gender] || '—')}</td>
           <td style="white-space:nowrap">
             <span class="badge badge-${r.payment_status === 'verified' ? 'green' : 'gold'}">${r.payment_status === 'verified' ? 'Оплачено' : 'Ожидает'}</span>
