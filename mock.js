@@ -1,6 +1,7 @@
 // ============================================================
 // IELTS CD Mock Exam — registration (mock.html)
-// Step 1 details · Step 2 calendar (Tashkent time) · Step 3 summary + payment · ticket
+// Step 1 date: month calendar (Tashkent time) → time slot · Step 2 details ·
+// Step 3 summary + payment · ticket
 // Plus the result lookup (#lookup).
 // ============================================================
 const { t } = window.I18N;
@@ -44,14 +45,12 @@ function attachUzPhoneMask(input) {
 }
 const phoneIsComplete = v => String(v).replace(/\D/g, '').length === 12;
 
-const CAL_DAYS = 30;      // days shown from today
-const CAL_MAX_DAYS = 62;  // a ?exam= link further away stretches the calendar up to this
-
 // ── State ──
 const state = {
   step: 1,
   first: '', last: '', phone: '', gender: '', password: '',
   exams: null,          // null = loading, 'error', or array
+  view: null,           // month shown in the calendar: { y, m }
   dayKey: null,         // 'YYYY-MM-DD' (Tashkent)
   exam: null,           // chosen exam object
   pay: 'click'
@@ -64,24 +63,29 @@ function examDayKey(exam) { return dayKeyOf(I18N.tashkentParts(new Date(exam.exa
 // A Date at noon UTC of a Tashkent calendar day: safe for formatting that day's name
 function dateOfKey(key) { const [y, m, d] = key.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d, 7)); }
 
-function buildDays() {
-  const today = I18N.tashkentParts(new Date());
-  let count = CAL_DAYS;
-  if (preselectId && Array.isArray(state.exams)) {
-    const ex = state.exams.find(e => String(e.id) === preselectId);
-    if (ex) {
-      const diff = Math.round((dateOfKey(examDayKey(ex)) - dateOfKey(dayKeyOf(today))) / 86400000) + 1;
-      count = Math.min(CAL_MAX_DAYS, Math.max(count, diff));
-    }
-  }
-  const days = [];
-  for (let i = 0; i < count; i++) {
-    const d = new Date(Date.UTC(today.y, today.m - 1, today.d + i, 7));
-    days.push({ key: dayKeyOf({ y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate() }),
-                y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), wd: (d.getUTCDay() + 6) % 7, today: i === 0 });
-  }
-  return days;
+// Months are compared as y*12+m
+const monthIndex = v => v.y * 12 + (v.m - 1);
+const monthOfIndex = i => ({ y: Math.floor(i / 12), m: (i % 12) + 1 });
+const monthOfKey = key => { const [y, m] = key.split('-').map(Number); return { y, m }; };
+function todayParts() { return I18N.tashkentParts(new Date()); }
+
+// First month: this month. Last month: the month of the latest exam (at least next month).
+function monthRange() {
+  const first = monthIndex(todayParts());
+  let last = first + 1;
+  (Array.isArray(state.exams) ? state.exams : []).forEach(e => { last = Math.max(last, monthIndex(monthOfKey(examDayKey(e)))); });
+  return { first, last };
 }
+// Which month to open on: the chosen exam's month, else the first month with free seats, else this month
+function startMonth() {
+  if (state.exam) return monthOfKey(examDayKey(state.exam));
+  const open = (Array.isArray(state.exams) ? state.exams : []).filter(e => seatsLeft(e) > 0)
+    .sort((a, b) => new Date(a.exam_date) - new Date(b.exam_date));
+  if (open.length) return monthOfKey(examDayKey(open[0]));
+  const t0 = todayParts();
+  return { y: t0.y, m: t0.m };
+}
+
 function examsByDay() {
   const map = {};
   (Array.isArray(state.exams) ? state.exams : []).forEach(e => { (map[examDayKey(e)] = map[examDayKey(e)] || []).push(e); });
@@ -102,45 +106,71 @@ function monthName(y, m) {
   return new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString(loc, { month: 'long', year: 'numeric', timeZone: 'UTC' }).replace(/\s?г\.?$/, '');
 }
 
-// ── Calendar ──
+// ── Calendar: one month at a time ──
 function renderCalendar() {
   const grid = document.getElementById('calGrid');
-  if (state.exams === null) { grid.innerHTML = `<p style="grid-column:1/-1;color:var(--muted)">${escapeHtml(t('m-loading'))}</p>`; renderSessions(); return; }
+  const title = document.getElementById('calTitle');
+  const prev = document.getElementById('calPrev');
+  const next = document.getElementById('calNext');
+  if (state.exams === null || state.exams === 'error') {
+    title.textContent = '';
+    prev.disabled = next.disabled = true;
+    grid.innerHTML = state.exams === null ? `<p style="grid-column:1/-1;color:var(--muted)">${escapeHtml(t('m-loading'))}</p>` : '';
+    renderSessions();
+    return;
+  }
+  if (!state.view) state.view = startMonth();
+  const range = monthRange();
+  const vi = Math.min(range.last, Math.max(range.first, monthIndex(state.view)));
+  state.view = monthOfIndex(vi);
+  const { y, m } = state.view;
+  title.textContent = monthName(y, m);
+  prev.disabled = vi <= range.first;
+  next.disabled = vi >= range.last;
+
   const byDay = examsByDay();
-  const days = buildDays();
-  const weekdays = weekdayNames().map(w => `<div class="cal-wd" aria-hidden="true">${escapeHtml(w)}</div>`).join('');
-  let html = '';
-  let month = null;
-  days.forEach(day => {
-    if (day.m !== month) {
-      html += `<div class="cal-month">${escapeHtml(monthName(day.y, day.m))}</div>`;
-      if (month === null) html += weekdays; // weekday names once, under the first month
-      month = day.m;
-      html += '<span></span>'.repeat(day.wd); // blank cells before the first day of this block
-    }
-    const list = byDay[day.key] || [];
-    const open = list.some(e => seatsLeft(e) > 0);
-    const label = I18N.formatDay(dateOfKey(day.key));
-    const cls = ['day', day.today ? 'today' : ''];
+  const todayKey = dayKeyOf(todayParts());
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const firstWd = (new Date(Date.UTC(y, m - 1, 1, 7)).getUTCDay() + 6) % 7; // Monday = 0
+  let html = weekdayNames().map(w => `<div class="cal-wd" aria-hidden="true">${escapeHtml(w)}</div>`).join('');
+  html += '<span></span>'.repeat(firstWd);
+  for (let d = 1; d <= daysInMonth; d++) {
+    const key = dayKeyOf({ y, m, d });
+    const list = byDay[key] || [];
+    const open = key >= todayKey && list.some(e => seatsLeft(e) > 0);
+    const label = I18N.formatDay(dateOfKey(key));
+    const cls = ['day'];
+    if (key === todayKey) cls.push('today');
+    if (key < todayKey) cls.push('past');
     if (open) {
-      cls.push('open'); if (state.dayKey === day.key) cls.push('selected');
-      html += `<button type="button" class="${cls.join(' ')}" data-day="${day.key}" aria-pressed="${state.dayKey === day.key}" aria-label="${escapeHtml(label)}">${day.d}</button>`;
-    } else if (list.length) {
+      cls.push('open'); if (state.dayKey === key) cls.push('selected');
+      html += `<button type="button" class="${cls.join(' ')}" data-day="${key}" aria-pressed="${state.dayKey === key}" aria-label="${escapeHtml(label)}">${d}</button>`;
+    } else if (list.length && key >= todayKey) {
       cls.push('full');
-      html += `<div class="${cls.join(' ')}" aria-label="${escapeHtml(label + ' — ' + t('m-legend-full'))}">${day.d}<small>${escapeHtml(t('mock-full'))}</small></div>`;
+      html += `<div class="${cls.join(' ')}" aria-label="${escapeHtml(label + ' — ' + t('m-legend-full'))}">${d}<small>${escapeHtml(t('mock-full'))}</small></div>`;
     } else {
-      html += `<div class="${cls.join(' ')}" aria-hidden="true">${day.d}</div>`;
+      html += `<div class="${cls.join(' ')}" aria-hidden="true">${d}</div>`;
     }
-  });
+  }
   grid.innerHTML = html;
   grid.querySelectorAll('[data-day]').forEach(b => b.addEventListener('click', () => {
     state.dayKey = b.dataset.day;
-    const open = (examsByDay()[state.dayKey] || []).filter(e => seatsLeft(e) > 0);
-    state.exam = open.length === 1 ? open[0] : (state.exam && examDayKey(state.exam) === state.dayKey ? state.exam : null);
+    if (state.exam && examDayKey(state.exam) !== state.dayKey) state.exam = null;
     document.getElementById('sessionError').hidden = true;
     renderCalendar();
+    // On phones the times are below the calendar: bring them into view
+    const box = document.getElementById('sessions');
+    if (window.matchMedia('(max-width:900px)').matches) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }));
   renderSessions();
+}
+
+function shiftMonth(delta) {
+  const range = monthRange();
+  const vi = monthIndex(state.view || startMonth()) + delta;
+  if (vi < range.first || vi > range.last) return;
+  state.view = monthOfIndex(vi);
+  renderCalendar();
 }
 
 function renderSessions() {
@@ -150,7 +180,17 @@ function renderSessions() {
   if (state.exams === 'error') { box.innerHTML = `<p class="sessions-empty">${escapeHtml(t('m-load-fail'))} ${phone}</p>`; updateChosen(); return; }
   const anyOpen = state.exams.some(e => seatsLeft(e) > 0);
   if (!anyOpen) { box.innerHTML = `<p class="sessions-empty">${escapeHtml(t('m-none-30'))} ${phone}</p>`; updateChosen(); return; }
-  if (!state.dayKey) { box.innerHTML = `<p class="sessions-empty">${escapeHtml(t('m-pick-day'))}</p>`; updateChosen(); return; }
+  const inView = state.dayKey && state.view && monthIndex(monthOfKey(state.dayKey)) === monthIndex(state.view);
+  if (!inView) {
+    const todayKey = dayKeyOf(todayParts());
+    const monthHasOpen = state.view && state.exams.some(e => {
+      const k = examDayKey(e);
+      return seatsLeft(e) > 0 && k >= todayKey && monthIndex(monthOfKey(k)) === monthIndex(state.view);
+    });
+    box.innerHTML = `<p class="sessions-empty">${escapeHtml(t(monthHasOpen ? 'm-pick-day' : 'm-month-empty'))}</p>`;
+    updateChosen();
+    return;
+  }
   const list = examsByDay()[state.dayKey] || [];
   box.innerHTML = `<h3>${escapeHtml(t('m-sessions-on', { date: I18N.formatDay(dateOfKey(state.dayKey)) }))}</h3>` + list.map(e => {
     const left = seatsLeft(e);
@@ -167,13 +207,15 @@ function renderSessions() {
     state.exam = state.exams.find(e => String(e.id) === b.dataset.exam);
     document.getElementById('sessionError').hidden = true;
     renderSessions();
+    // Seat chosen: go on to the student's details
+    setTimeout(() => { if (state.step === 1 && state.exam) goToStep(2); }, 250);
   }));
   updateChosen();
 }
 
 function updateChosen() {
-  const el = document.getElementById('chosenText');
-  el.textContent = state.exam ? t('m-chosen', { date: `${I18N.formatDay(new Date(state.exam.exam_date))}, ${I18N.formatTime(new Date(state.exam.exam_date))}` }) : '';
+  const text = state.exam ? t('m-chosen', { date: `${I18N.formatDay(new Date(state.exam.exam_date))}, ${I18N.formatTime(new Date(state.exam.exam_date))}` }) : '';
+  ['chosenText', 'chosenText2'].forEach(id => { document.getElementById(id).textContent = text; });
 }
 
 async function loadExams() {
@@ -191,6 +233,7 @@ async function loadExams() {
     const fresh = data.find(e => e.id === state.exam.id);
     state.exam = fresh && seatsLeft(fresh) > 0 ? fresh : null;
   }
+  if (!state.exam) state.view = null; // reopen on the first month with free seats
   renderCalendar();
 }
 
@@ -211,6 +254,7 @@ function goToStep(n) {
     if (k === n) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
   if (n === 3) renderSummary();
+  if (n === 2) setTimeout(() => { const f = document.getElementById('fFirst'); if (!f.value) f.focus({ preventScroll: true }); }, 300);
   const top = document.getElementById('steps').getBoundingClientRect().top + window.scrollY - 90;
   if (window.scrollY > top) window.scrollTo({ top, behavior: 'smooth' });
   if (n === 4) document.getElementById('step4').focus({ preventScroll: true });
@@ -227,6 +271,7 @@ function renderSummary() {
   const dt = new Date(e.exam_date);
   const rows = [
     ['m-sum-name', `${state.first} ${state.last}`],
+    ['f-phone', state.phone],
     ['m-sum-exam', e.title],
     ['m-sum-date', `${I18N.formatDay(dt, true)}, ${I18N.formatTime(dt)}`],
     ['m-sum-place', e.location || t('m-t-address-val')],
@@ -269,7 +314,7 @@ async function submit() {
     if (error.code === 'ACCOUNT_EXISTS' || error.password) {
       // The phone already has a portal account (wrong password) or the password is too weak
       alert(t(error.code === 'ACCOUNT_EXISTS' ? 'm-err-account' : 'm-err-pw'));
-      goToStep(1);
+      goToStep(2); // the details step, where the password is
       document.getElementById('fPw').focus();
     } else if (error.code === 'ALREADY_REGISTERED') {
       alert(t('m-already'));
@@ -277,7 +322,7 @@ async function submit() {
       alert(t(error.code === 'EXAM_FULL' ? 'm-full' : 'm-closed'));
       state.exam = null;
       await loadExams();
-      goToStep(2);
+      goToStep(1);
     } else {
       alert(t('m-fail'));
     }
@@ -291,15 +336,22 @@ async function submit() {
 }
 
 function initSteps() {
-  const s1 = document.getElementById('step1');
-  s1.querySelectorAll('input').forEach(el => el.addEventListener('input', () => el.closest('.field').classList.remove('invalid')));
-  s1.querySelectorAll('input[name=gender]').forEach(el => el.addEventListener('change', () => el.closest('.field').classList.remove('invalid')));
-  s1.addEventListener('submit', e => {
+  document.getElementById('calPrev').addEventListener('click', () => shiftMonth(-1));
+  document.getElementById('calNext').addEventListener('click', () => shiftMonth(1));
+  document.getElementById('toDetails').addEventListener('click', () => {
+    if (!state.exam) { document.getElementById('sessionError').hidden = false; return; }
+    goToStep(2);
+  });
+
+  const form = document.getElementById('stepDetails');
+  form.querySelectorAll('input').forEach(el => el.addEventListener('input', () => el.closest('.field').classList.remove('invalid')));
+  form.querySelectorAll('input[name=gender]').forEach(el => el.addEventListener('change', () => el.closest('.field').classList.remove('invalid')));
+  form.addEventListener('submit', e => {
     e.preventDefault();
     state.first = document.getElementById('fFirst').value.trim();
     state.last = document.getElementById('fLast').value.trim();
     state.phone = document.getElementById('fPhone').value.trim();
-    state.gender = (s1.querySelector('input[name=gender]:checked') || {}).value || '';
+    state.gender = (form.querySelector('input[name=gender]:checked') || {}).value || '';
     let ok = setInvalid('first', !state.first);
     ok = setInvalid('last', !state.last) && ok;
     ok = setInvalid('phone', !phoneIsComplete(state.phone)) && ok;
@@ -309,11 +361,8 @@ function initSteps() {
     ok = setInvalid('pw', pwWeak) && ok;
     ok = setInvalid('pw2', document.getElementById('fPw2').value !== pw) && ok;
     state.password = pw;
-    if (!ok) { const f = s1.querySelector('.field.invalid input'); if (f) f.focus(); return; }
-    goToStep(2);
-  });
-  document.getElementById('toStep3').addEventListener('click', () => {
-    if (!state.exam) { document.getElementById('sessionError').hidden = false; return; }
+    if (!ok) { const f = form.querySelector('.field.invalid input'); if (f) f.focus(); return; }
+    if (!state.exam) { goToStep(1); return; }
     goToStep(3);
   });
   document.querySelectorAll('[data-back]').forEach(b => b.addEventListener('click', () => goToStep(state.step - 1)));

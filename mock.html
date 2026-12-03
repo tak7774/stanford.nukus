@@ -137,10 +137,14 @@
   /* ── Calendar ── */
   .cal-layout{ display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:20px; align-items:start; }
   .cal{ background:var(--paper); border-radius:var(--r-md); padding:16px; }
+  .cal-head{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; }
+  .cal-title{ font-weight:800; font-size:16px; letter-spacing:-0.01em; text-transform:capitalize; }
+  .cal-nav{ width:38px; height:38px; border-radius:50%; border:1.5px solid var(--line); background:none; color:var(--text); font-size:22px; line-height:1; display:flex; align-items:center; justify-content:center; transition:border-color .2s, opacity .2s; }
+  .cal-nav:hover:not(:disabled){ border-color:var(--text); }
+  .cal-nav:disabled{ opacity:.3; cursor:not-allowed; }
+  .day.past{ opacity:.45; }
   .cal-grid{ display:grid; grid-template-columns:repeat(7,1fr); gap:5px; }
   .cal-wd{ text-align:center; font-size:0.78rem; font-weight:700; color:var(--muted); padding-bottom:6px; }
-  .cal-month{ grid-column:1 / -1; font-weight:800; font-size:14.5px; letter-spacing:-0.01em; padding:12px 2px 4px; text-transform:capitalize; }
-  .cal-month:first-of-type{ padding-top:0; }
   .day{ position:relative; height:44px; border-radius:10px; border:none; background:none; display:flex; flex-direction:column; align-items:center; justify-content:center; font-weight:600; font-size:14px; font-variant-numeric:tabular-nums; color:#B4B6BD; line-height:1.1; }
   .day small{ font-size:0.58rem; font-weight:700; letter-spacing:0; }
   .day.open{ background:var(--yellow); color:var(--ink); font-weight:800; transition:transform .2s var(--ease), background-color .2s; }
@@ -305,14 +309,44 @@
   </div>
 
   <ol class="steps" id="steps" aria-label="IELTS CD Mock Exam">
-    <li class="active" data-step="1"><span data-i18n="m-step1">Данные</span></li>
-    <li data-step="2"><span data-i18n="m-step2">Дата</span></li>
+    <li class="active" data-step="1"><span data-i18n="m-step2">Дата</span></li>
+    <li data-step="2"><span data-i18n="m-step1">Данные</span></li>
     <li data-step="3"><span data-i18n="m-step3">Оплата</span></li>
   </ol>
 
   <div class="panel stage" id="stage">
-    <!-- STEP 1: candidate -->
-    <form class="step active" id="step1" novalidate>
+    <!-- STEP 1: date (month calendar) -->
+    <div class="step active" id="stepDate">
+      <div class="step-head">
+        <h2 data-i18n="m-s2-title">Выберите день</h2>
+        <p data-i18n="m-s2-desc">Жёлтые дни — есть свободные места. Нажмите на день, чтобы увидеть время.</p>
+      </div>
+      <div class="cal-layout">
+        <div class="cal">
+          <div class="cal-head">
+            <button type="button" class="cal-nav" id="calPrev" data-i18n-aria="m-prev-month" aria-label="Предыдущий месяц">&#8249;</button>
+            <b class="cal-title" id="calTitle" aria-live="polite"></b>
+            <button type="button" class="cal-nav" id="calNext" data-i18n-aria="m-next-month" aria-label="Следующий месяц">&#8250;</button>
+          </div>
+          <div class="cal-grid" id="calGrid"></div>
+          <div class="legend">
+            <span><i style="background:var(--yellow)"></i><span data-i18n="m-legend-open">Есть места</span></span>
+            <span><i style="background:var(--mist); box-shadow:inset 0 0 0 1px #D9D9DE"></i><span data-i18n="m-legend-full">Мест нет</span></span>
+            <span><i style="background:var(--paper); box-shadow:inset 0 0 0 1px var(--line)"></i><span data-i18n="m-legend-none">Нет экзамена</span></span>
+          </div>
+        </div>
+        <div class="sessions" id="sessions" aria-live="polite"></div>
+      </div>
+      <p class="session-error" id="sessionError" hidden data-i18n="m-err-session">Выберите день и время экзамена</p>
+      <div class="step-actions">
+        <span class="chosen" id="chosenText"></span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ink" id="toDetails" data-i18n="m-next">Далее</button>
+      </div>
+    </div>
+
+    <!-- STEP 2: candidate details -->
+    <form class="step" id="stepDetails" novalidate>
       <div class="step-head">
         <h2 data-i18n="m-s1-title">Ваши данные</h2>
         <p data-i18n="m-s1-desc">Как в паспорте или ID-карте — так они будут написаны в билете.</p>
@@ -354,36 +388,12 @@
         <p class="pw-note" data-i18n="m-pw-note">Придумайте пароль. Он понадобится, чтобы войти в кабинет и увидеть результаты Mock-экзамена, поэтому обязательно запомните его.</p>
       </div>
       <div class="step-actions">
+        <button type="button" class="btn btn-ghost" data-back data-i18n="m-back">Назад</button>
         <span class="spacer"></span>
+        <span class="chosen" id="chosenText2"></span>
         <button type="submit" class="btn btn-ink" data-i18n="m-next">Далее</button>
       </div>
     </form>
-
-    <!-- STEP 2: calendar -->
-    <div class="step" id="step2">
-      <div class="step-head">
-        <h2 data-i18n="m-s2-title">Выберите день</h2>
-        <p data-i18n="m-s2-desc">Жёлтые дни — есть свободные места. Нажмите на день, чтобы увидеть время.</p>
-      </div>
-      <div class="cal-layout">
-        <div class="cal">
-          <div class="cal-grid" id="calGrid" aria-live="polite"></div>
-          <div class="legend">
-            <span><i style="background:var(--yellow)"></i><span data-i18n="m-legend-open">Есть места</span></span>
-            <span><i style="background:var(--mist); box-shadow:inset 0 0 0 1px #D9D9DE"></i><span data-i18n="m-legend-full">Мест нет</span></span>
-            <span><i style="background:var(--paper); box-shadow:inset 0 0 0 1px var(--line)"></i><span data-i18n="m-legend-none">Нет экзамена</span></span>
-          </div>
-        </div>
-        <div class="sessions" id="sessions" aria-live="polite"></div>
-      </div>
-      <p class="session-error" id="sessionError" hidden data-i18n="m-err-session">Выберите день и время экзамена</p>
-      <div class="step-actions">
-        <button type="button" class="btn btn-ghost" data-back data-i18n="m-back">Назад</button>
-        <span class="spacer"></span>
-        <span class="chosen" id="chosenText"></span>
-        <button type="button" class="btn btn-ink" id="toStep3" data-i18n="m-next">Далее</button>
-      </div>
-    </div>
 
     <!-- STEP 3: summary + payment -->
     <div class="step" id="step3">
