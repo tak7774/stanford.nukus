@@ -11,6 +11,113 @@ function getCookie(name) {
   return m ? decodeURIComponent(m[2]) : null;
 }
 
+// ── Loading feedback ──
+// While a request runs: the button that was clicked shows a spinner and is
+// locked (no double clicks), and a yellow bar moves along the top of the page.
+// After 8 s a notice says the server is slow; after 30 s (uploads: 90 s) the
+// request is stopped with a clear error, so staff can tell a slow internet
+// from a click that did nothing.
+const REQUEST_TIMEOUT_MS = 30000;
+const UPLOAD_TIMEOUT_MS = 90000;
+const SLOW_NOTICE_MS = 8000;
+
+let lastClick = { btn: null, at: 0 };
+document.addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (btn && !btn.classList.contains('modal-close')) lastClick = { btn, at: Date.now() };
+}, true);
+// Enter in a form field counts as pressing that form's button
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.id === 'loginPassword') lastClick = { btn: $('loginBtn'), at: Date.now() };
+}, true);
+
+const loadBar = document.createElement('div');
+loadBar.className = 'load-bar';
+loadBar.setAttribute('aria-hidden', 'true');
+const netNotice = document.createElement('div');
+netNotice.className = 'net-notice';
+netNotice.setAttribute('role', 'status');
+document.body.append(loadBar, netNotice);
+
+let pendingRequests = 0;
+let slowTimer = null;
+let failedRequests = 0;            // counts failed loads, for the status next to «Обновить»
+const openControllers = new Set(); // requests still running (the «Обновить» button can cancel them)
+let idleWaiters = [];
+function whenIdle() {
+  return pendingRequests === 0 ? Promise.resolve() : new Promise(r => idleWaiters.push(r));
+}
+function showNetNotice(text, offline) {
+  netNotice.textContent = text;
+  netNotice.classList.toggle('offline', !!offline);
+  netNotice.classList.add('active');
+}
+function hideNetNotice() { if (navigator.onLine) netNotice.classList.remove('active'); }
+window.addEventListener('offline', () => showNetNotice('Нет интернета. Изменения не сохранятся, пока связь не вернётся.', true));
+window.addEventListener('online', () => {
+  netNotice.classList.remove('active');
+  toast('Интернет снова есть');
+});
+
+// Starts the feedback for one request; returns a function that ends it.
+function startBusy() {
+  pendingRequests++;
+  document.body.classList.add('is-loading');
+  clearTimeout(slowTimer);
+  slowTimer = setTimeout(() => {
+    if (pendingRequests > 0) showNetNotice('Сервер отвечает медленно… Проверьте интернет. Запрос ещё выполняется.');
+  }, SLOW_NOTICE_MS);
+
+  // The button clicked just before this request (each click marks one request)
+  let btn = null, wasDisabled = false;
+  const c = lastClick;
+  if (c.btn && Date.now() - c.at < 1500 && c.btn.isConnected && !c.btn.classList.contains('is-busy')) {
+    btn = c.btn;
+    wasDisabled = btn.disabled;
+    btn.classList.add('is-busy');
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+  }
+  lastClick = { btn: null, at: 0 };
+
+  return function endBusy() {
+    pendingRequests = Math.max(0, pendingRequests - 1);
+    if (btn) {
+      btn.classList.remove('is-busy');
+      btn.disabled = wasDisabled;
+      btn.removeAttribute('aria-busy');
+    }
+    if (pendingRequests === 0) {
+      document.body.classList.remove('is-loading');
+      clearTimeout(slowTimer);
+      hideNetNotice();
+      idleWaiters.splice(0).forEach(r => r());
+    }
+  };
+}
+
+// fetch() with a time limit; a timeout becomes a readable error
+async function fetchWithTimeout(url, opts, ms) {
+  const ctrl = new AbortController();
+  openControllers.add(ctrl);
+  const timer = setTimeout(() => ctrl.abort('timeout'), ms);
+  try {
+    return await fetch(url, { ...opts, signal: ctrl.signal });
+  } catch (e) {
+    if (ctrl.signal.reason === 'refresh') e.cancelled = true;
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    openControllers.delete(ctrl);
+  }
+}
+function networkErrorMessage(e) {
+  if (!navigator.onLine) return 'Нет интернета — проверьте подключение и попробуйте ещё раз.';
+  if (e && e.cancelled) return 'Запрос отменён — данные обновляются.';
+  if (e && e.name === 'AbortError') return 'Сервер не ответил вовремя — проверьте интернет и попробуйте ещё раз.';
+  return 'Нет связи с сервером — проверьте интернет.';
+}
+
 async function api(method, path, body) {
   const opts = { method, credentials: 'same-origin', headers: {} };
   if (body !== undefined) {
@@ -18,17 +125,22 @@ async function api(method, path, body) {
     opts.body = JSON.stringify(body);
   }
   if (method !== 'GET') opts.headers['X-CSRFToken'] = getCookie('csrftoken') || '';
+  const endBusy = startBusy();
   try {
-    const res = await fetch('/api/' + path, opts);
+    const res = await fetchWithTimeout('/api/' + path, opts, REQUEST_TIMEOUT_MS);
     const data = res.status === 204 ? null : await res.json().catch(() => ({}));
     if (!res.ok) {
       const error = { status: res.status, ...(data || {}) };
       error.message = errorMessage(error);
+      if (method === 'GET') failedRequests++;
       return { error };
     }
     return { data };
   } catch (e) {
-    return { error: { message: 'Нет связи с сервером — проверьте интернет.' } };
+    if (!e.cancelled) failedRequests++;
+    return { error: { message: networkErrorMessage(e), cancelled: !!e.cancelled } };
+  } finally {
+    endBusy();
   }
 }
 
@@ -55,7 +167,7 @@ function errorMessage(error) {
 // Every failed save/delete shows a red toast; the success toast is not shown
 // and the modal stays open, so nothing typed is lost.
 function showApiError(error) {
-  if (!error) return;
+  if (!error || error.cancelled) return; // cancelled by «Обновить»: no red toast
   toast(errorMessage(error), 'error');
 }
 
@@ -94,7 +206,8 @@ async function doLogin() {
 }
 
 async function doLogout() {
-  await api('POST', 'auth/logout/');
+  const { error } = await api('POST', 'auth/logout/');
+  if (error) { showApiError(error); return; }
   session = null;
   appLayout.style.display = 'none';
   loginWrap.style.display = 'flex';
@@ -116,13 +229,59 @@ document.querySelectorAll('.nav-item').forEach(btn => {
 
 $('hamburgerAdmin').addEventListener('click', () => $('sidebar').classList.toggle('open'));
 
-function navigate(page) {
+async function navigate(page) {
   currentPage = page;
+  const failedBefore = failedRequests;
+  setSyncStatus('loading');
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
   $('sidebar').classList.remove('open');
   const views = { dashboard: renderDashboard, analytics: renderAnalytics, exams: renderExams, students: renderStudents, news: renderNews, results: renderResults, teachers: renderTeachers };
-  (views[page] || renderDashboard)();
+  try {
+    await (views[page] || renderDashboard)();
+  } catch (e) {
+    console.error(e);
+    failedRequests++;
+  }
+  await whenIdle();
+  if (currentPage === page) setSyncStatus(failedRequests > failedBefore ? 'error' : 'ok');
 }
+
+// ── «Обновить» button (top bar) ──
+// Cancels anything stuck, checks the login is still valid and loads the
+// current page again. Use it when something looks frozen or out of date.
+function setSyncStatus(kind) {
+  const el = $('syncStatus');
+  if (!el) return;
+  el.className = 'sync-status ' + kind;
+  if (kind === 'loading') el.textContent = 'Загрузка…';
+  else if (kind === 'error') el.textContent = 'Не всё загрузилось — нажмите «Обновить»';
+  else el.textContent = 'Обновлено в ' + new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+}
+
+let refreshing = false;
+async function refreshPage() {
+  if (refreshing) return;
+  refreshing = true;
+  const btn = $('refreshBtn');
+  lastClick = { btn: null, at: 0 }; // this button shows its own spinner
+  btn.classList.add('is-busy');
+  btn.disabled = true;
+  try {
+    openControllers.forEach(c => c.abort('refresh'));
+    await whenIdle();
+    document.querySelectorAll('button.is-busy').forEach(b => { if (b !== btn) { b.classList.remove('is-busy'); b.disabled = false; } });
+    const { data, error } = await api('GET', 'auth/me/');
+    if (error) { showApiError(error); setSyncStatus('error'); return; }
+    if (!data || !data.authenticated) { toast('Сессия истекла — войдите заново.', 'error'); session = null; appLayout.style.display = 'none'; loginWrap.style.display = 'flex'; return; }
+    await navigate(currentPage);
+    if ($('syncStatus').classList.contains('ok')) toast('Данные обновлены');
+  } finally {
+    btn.classList.remove('is-busy');
+    btn.disabled = false;
+    refreshing = false;
+  }
+}
+$('refreshBtn').addEventListener('click', refreshPage);
 
 // ── Toast ──
 // toast('Saved') = green; toast(error.message, 'error') = red.
@@ -181,7 +340,7 @@ const statusBadge = { new: 'badge-gold', contacted: 'badge-blue', enrolled: 'bad
 // DASHBOARD
 // ════════════════════════════════════════════
 async function renderDashboard() {
-  mainContent.innerHTML = '<div class="page-header"><h1>Обзор</h1><p>Главное о работе центра</p></div><div class="stats-grid" id="dashStats">Загрузка…</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px" id="dashCards"></div>';
+  mainContent.innerHTML = '<div class="page-header"><h1>Обзор</h1><p>Главное о работе центра</p></div><div class="stats-grid" id="dashStats"><span class="loading-inline"><span class="spinner"></span>Загрузка…</span></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px" id="dashCards"></div>';
 
   const { data: d, error } = await api('GET', 'admin/dashboard/');
   if (error) { $('dashStats').textContent = error.detail || 'Не удалось загрузить обзор'; return; }
@@ -232,7 +391,7 @@ async function renderExams() {
       <button class="btn btn-primary" id="addExamBtn">+ Новый экзамен</button>
     </div>
     <div id="boardTabs"></div>
-    <div id="boardBody">Загрузка…</div>`;
+    <div id="boardBody"><span class="loading-inline"><span class="spinner"></span>Загрузка…</span></div>`;
   $('addExamBtn').addEventListener('click', () => openExamModal());
   wireBoard();
   await loadBoard();
@@ -280,13 +439,13 @@ async function loadBoard() {
   if (!body) return;
 
   if (tab === 'sessions') {
-    body.innerHTML = '<div class="filter-bar"><select id="examFilter"><option value="">Все статусы</option><option value="upcoming">Предстоит</option><option value="in_progress">Идёт</option><option value="completed">Завершён</option><option value="cancelled">Отменён</option></select></div><div id="examsList">Загрузка…</div>';
+    body.innerHTML = '<div class="filter-bar"><select id="examFilter"><option value="">Все статусы</option><option value="upcoming">Предстоит</option><option value="in_progress">Идёт</option><option value="completed">Завершён</option><option value="cancelled">Отменён</option></select></div><div id="examsList"><span class="loading-inline"><span class="spinner"></span>Загрузка…</span></div>';
     $('examFilter').addEventListener('change', () => loadExamsList());
     await loadExamsList();
     return;
   }
 
-  body.textContent = 'Загрузка…';
+  body.innerHTML = '<span class="loading-inline"><span class="spinner"></span>Загрузка…</span>';
   const { data, error } = await api('GET', 'admin/mock-board/?tab=' + encodeURIComponent(tab));
   if (tab !== boardTab) return;           // the user already switched tab
   if (error) { body.textContent = errorMessage(error); return; }
@@ -428,7 +587,7 @@ function openExamModal(editId) {
 
   openModal(`
     <div class="modal-title">${title}<button class="modal-close" onclick="closeModal()">✕</button></div>
-    <div id="examFormBody">Загрузка…</div>
+    <div id="examFormBody"><span class="loading-inline"><span class="spinner"></span>Загрузка…</span></div>
   `);
 
   if (isEdit) {
@@ -597,7 +756,7 @@ async function renderStudents() {
       <select id="studFilter"><option value="">Все статусы</option><option value="new">🆕 Новая</option><option value="contacted">📞 Связались</option><option value="enrolled">✅ Записан</option><option value="declined">❌ Отказ</option></select>
       <select id="studCourseFilter"><option value="">Все курсы</option><option value="ielts">IELTS Preparation</option><option value="general">General English</option><option value="advanced">Advanced English</option><option value="kids">Kids English</option><option value="unsure">Не знает</option></select>
     </div>
-    <div id="studentsList">Загрузка…</div>
+    <div id="studentsList"><span class="loading-inline"><span class="spinner"></span>Загрузка…</span></div>
   `;
   $('studFilter').addEventListener('change', loadStudents);
   $('studCourseFilter').addEventListener('change', loadStudents);
@@ -672,7 +831,7 @@ async function renderNews() {
       <div><h1>Новости и события</h1><p>Новости, ближайшие мероприятия, speaking clubs и другие события — с фото и текстом. Добавлять можно сколько угодно. На главной странице они идут сразу после первого экрана: события с датой сверху (ближайшие первыми), потом новости. Прошедшие события с сайта пропадают сами.</p></div>
       <button class="btn btn-primary" id="addNewsBtn">+ Добавить</button>
     </div>
-    <div id="newsList">Загрузка…</div>`;
+    <div id="newsList"><span class="loading-inline"><span class="spinner"></span>Загрузка…</span></div>`;
   $('addNewsBtn').addEventListener('click', () => openNewsModal());
   await loadNews();
 }
@@ -778,16 +937,19 @@ async function deleteNews(id) {
 // Upload helpers shared by news, results and teachers
 // Upload a file with FormData (multipart). The api() helper only sends JSON.
 async function apiUpload(method, path, formData) {
+  const endBusy = startBusy();
   try {
-    const res = await fetch('/api/' + path, {
+    const res = await fetchWithTimeout('/api/' + path, {
       method, credentials: 'same-origin',
       headers: { 'X-CSRFToken': getCookie('csrftoken') || '' },
       body: formData
-    });
+    }, UPLOAD_TIMEOUT_MS);
     const data = await res.json().catch(() => ({}));
     return res.ok ? { data } : { error: { status: res.status, ...data } };
   } catch (e) {
-    return { error: { detail: 'Нет связи с сервером — проверьте интернет.' } };
+    return { error: { detail: networkErrorMessage(e), cancelled: !!e.cancelled } };
+  } finally {
+    endBusy();
   }
 }
 
@@ -822,7 +984,7 @@ async function renderAnalytics() {
   mainContent.innerHTML = `
     <div class="page-header"><h1>Аналитика</h1>
       <p>Сколько людей заходит на сайт и сколько из них записывается на Mock. Личные данные не собираются: ни IP-адресов, ни имён — только случайный номер браузера, страница, откуда пришли и телефон это или компьютер.</p></div>
-    <div id="anaBody">Загрузка…</div>`;
+    <div id="anaBody"><span class="loading-inline"><span class="spinner"></span>Загрузка…</span></div>`;
   const { data, error } = await api('GET', 'admin/analytics/');
   if (error) { $('anaBody').textContent = errorMessage(error); return; }
   analytics = data;
@@ -951,7 +1113,7 @@ async function renderResults() {
       <div><h1>Результаты</h1><p>Настоящие результаты IELTS студентов. На сайте показываются только опубликованные, в этом порядке. Если опубликованных нет — раздел «Результаты» на сайте скрыт.</p></div>
       <button class="btn btn-primary" id="addResultBtn">+ Добавить результат</button>
     </div>
-    <div id="resultsList">Загрузка…</div>`;
+    <div id="resultsList"><span class="loading-inline"><span class="spinner"></span>Загрузка…</span></div>`;
   $('addResultBtn').addEventListener('click', () => openResultModal());
   await loadResults();
 }
@@ -1086,7 +1248,7 @@ async function renderTeachers() {
       <div><h1>Преподаватели</h1><p>На сайте показываются только опубликованные преподаватели, в этом порядке. Если опубликованных нет — раздел на сайте скрыт.</p></div>
       <button class="btn btn-primary" id="addTeacherBtn">+ Добавить преподавателя</button>
     </div>
-    <div id="teachersList">Загрузка…</div>`;
+    <div id="teachersList"><span class="loading-inline"><span class="spinner"></span>Загрузка…</span></div>`;
   $('addTeacherBtn').addEventListener('click', () => openTeacherModal());
   await loadTeachers();
 }
@@ -1174,6 +1336,7 @@ async function moveRow(kind, id, direction) {
   [ids[i], ids[j]] = [ids[j], ids[i]];
   const { error } = await api('POST', `admin/${kind}/reorder/`, { ids });
   if (error) { showApiError(error); return; }
+  toast('Порядок сохранён');
   rowPages[kind].reload();
 }
 
