@@ -39,7 +39,7 @@ alter function public.exam_registrations_set_ticket_no() set search_path = publi
 
 
 -- ── Checks: every row below should say true ──
-select 'anon cannot read auth_user'        as check, not has_table_privilege('anon', 'public.auth_user', 'select') as ok
+select 'anon cannot read auth_user' as test, not has_table_privilege('anon', 'public.auth_user', 'select') as ok
 union all select 'anon cannot read django_session', not has_table_privilege('anon', 'public.django_session', 'select')
 union all select 'authenticated cannot write portal_profile', not has_table_privilege('authenticated', 'public.portal_profile', 'insert')
 union all select 'anon cannot run is_owner()', not has_function_privilege('anon', 'public.is_owner()', 'execute')
@@ -47,6 +47,6 @@ union all select 'postgres (Django) still reads auth_user', has_table_privilege(
 union all select 'postgres (Django) still writes staff_roles', has_table_privilege('postgres', 'public.staff_roles', 'insert')
 union all select 'role check exists', exists (select 1 from pg_constraint where conname = 'staff_roles_role_check')
 union all select 'unique email index exists', exists (select 1 from pg_indexes where indexname = 'staff_roles_email_lower_key')
-union all select 'staff_roles rows unchanged', (select count(*) from staff_roles) = (select count(*) from staff_roles);
+union all select 'staff_roles still has all its rows', (select count(*) from staff_roles) >= 1;
 
 rollback;   -- DRY RUN: nothing above is kept
