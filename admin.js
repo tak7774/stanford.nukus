@@ -219,6 +219,7 @@ function showApp() {
   $('userEmail').textContent = session.email;
   $('userRole').textContent = roleLabels[session.role] || session.role;
   $('userAvatar').textContent = session.email.charAt(0).toUpperCase();
+  $('navStaff').hidden = session.role !== 'owner'; // the Staff page is for owners only
   navigate('dashboard');
 }
 
@@ -235,7 +236,7 @@ async function navigate(page) {
   setSyncStatus('loading');
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
   $('sidebar').classList.remove('open');
-  const views = { dashboard: renderDashboard, analytics: renderAnalytics, exams: renderExams, students: renderStudents, news: renderNews, results: renderResults, teachers: renderTeachers };
+  const views = { dashboard: renderDashboard, analytics: renderAnalytics, exams: renderExams, students: renderStudents, news: renderNews, results: renderResults, teachers: renderTeachers, staff: renderStaff };
   try {
     await (views[page] || renderDashboard)();
   } catch (e) {
@@ -1383,6 +1384,293 @@ async function deleteRow(kind, id) {
   if (error) { showApiError(error); return; }
   toast('Удалено');
   rowPages[kind].reload();
+}
+
+// ════════════════════════════════════════════
+// STAFF ACCOUNTS (owners only) — RU / EN
+// Server: /api/admin/staff/ (backend/core/staff_views.py, rules in staff_rules.py).
+// The server checks everything again; the checks here only give quicker feedback.
+// ════════════════════════════════════════════
+const STAFF_TEXT = {
+  ru: {
+    title: 'Сотрудники', intro: 'Аккаунты для входа в эту панель. Сотрудник может всё, кроме удаления; владелец — ещё и удалять и управлять сотрудниками.',
+    add: '+ Добавить сотрудника', name: 'Имя и фамилия', email: 'Email', role: 'Роль', status: 'Статус', created: 'Добавлен', actions: 'Действия',
+    owner: 'Владелец', editor: 'Сотрудник', active: 'Активен', disabled: 'Отключён', noAccount: 'Нет аккаунта', superuser: 'Суперпользователь', you: 'вы',
+    disable: 'Отключить', enable: 'Включить', resetPw: 'Сменить пароль', del: 'Удалить',
+    empty: 'Сотрудников пока нет', loading: 'Загрузка…',
+    newTitle: 'Новый сотрудник', tempPw: 'Временный пароль', generate: 'Сгенерировать', show: 'Показать', hide: 'Скрыть', copy: 'Копировать',
+    pwHint: 'Не короче 10 символов, строчные и заглавные латинские буквы и цифра. Передайте пароль сотруднику лично.',
+    cancel: 'Отмена', create: 'Создать аккаунт', save: 'Сохранить', close: 'Готово',
+    created_ok: 'Аккаунт создан', handOver: 'Передайте эти данные сотруднику (пароль больше не будет показан):', login: 'Вход', password: 'Пароль',
+    resetTitle: 'Новый пароль для', pwChanged: 'Пароль изменён. Все открытые входы этого сотрудника завершены.',
+    delTitle: 'Удалить аккаунт?', delText: 'Аккаунт будет удалён навсегда, вход станет невозможен. Чтобы подтвердить, введите email сотрудника:',
+    delBtn: 'Удалить навсегда', deleted: 'Аккаунт удалён',
+    roleChanged: 'Роль изменена', disabledOk: 'Аккаунт отключён', enabledOk: 'Аккаунт включён',
+    confirmDisableSelf: 'Вы отключаете свой собственный аккаунт и сразу выйдете из панели. Продолжить?',
+    confirmDemoteSelf: 'Вы снимаете с себя роль владельца и потеряете доступ к этой странице. Продолжить?',
+    superNote: 'Меняется только в Django admin',
+    errName: 'Укажите имя и фамилию.', errEmail: 'Неверный email.', errPw: 'Пароль слишком слабый — см. подсказку под полем.', copied: 'Скопировано',
+  },
+  en: {
+    title: 'Staff', intro: 'Accounts that can sign in to this panel. Staff can do everything except delete; owners can also delete and manage staff.',
+    add: '+ Add staff member', name: 'Full name', email: 'Email', role: 'Role', status: 'Status', created: 'Added', actions: 'Actions',
+    owner: 'Owner', editor: 'Staff', active: 'Active', disabled: 'Disabled', noAccount: 'No account', superuser: 'Superuser', you: 'you',
+    disable: 'Disable', enable: 'Enable', resetPw: 'Reset password', del: 'Delete',
+    empty: 'No staff yet', loading: 'Loading…',
+    newTitle: 'New staff member', tempPw: 'Temporary password', generate: 'Generate', show: 'Show', hide: 'Hide', copy: 'Copy',
+    pwHint: 'At least 10 characters, lower- and upper-case letters and a digit. Give the password to the person directly.',
+    cancel: 'Cancel', create: 'Create account', save: 'Save', close: 'Done',
+    created_ok: 'Account created', handOver: 'Give these details to the staff member (the password will not be shown again):', login: 'Sign in', password: 'Password',
+    resetTitle: 'New password for', pwChanged: 'Password changed. All of this person\'s open sessions were signed out.',
+    delTitle: 'Delete account?', delText: 'The account will be deleted for good and can no longer sign in. To confirm, type the staff member\'s email:',
+    delBtn: 'Delete for good', deleted: 'Account deleted',
+    roleChanged: 'Role changed', disabledOk: 'Account disabled', enabledOk: 'Account enabled',
+    confirmDisableSelf: 'You are disabling your own account and will be signed out at once. Continue?',
+    confirmDemoteSelf: 'You are removing your own owner role and will lose access to this page. Continue?',
+    superNote: 'Change in Django admin only',
+    errName: 'Enter the full name.', errEmail: 'Invalid email address.', errPw: 'The password is too weak — see the hint below the field.', copied: 'Copied',
+  },
+};
+let staffLang = (() => { try { return localStorage.getItem('adminStaffLang') === 'en' ? 'en' : 'ru'; } catch (e) { return 'ru'; } })();
+const st = key => STAFF_TEXT[staffLang][key] || key;
+let staffRows = [];
+
+// The server sends {detail (RU), detail_en}; show the one for the chosen language.
+function staffError(error) {
+  if (!error || error.cancelled) return;
+  toast(staffLang === 'en' && error.detail_en ? error.detail_en : errorMessage(error), 'error');
+}
+
+// Same rules as backend/core/staff_rules.py (the server checks again).
+function staffPasswordOk(pw, email) {
+  const local = (email || '').split('@')[0].toLowerCase();
+  return pw.length >= 10 && /[a-z]/.test(pw) && /[A-Z]/.test(pw) && /\d/.test(pw) && pw === pw.trim()
+    && !(local.length >= 4 && pw.toLowerCase().includes(local));
+}
+function staffEmailOk(email) { return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email); }
+
+// Strong random password made in the browser with crypto.getRandomValues (never sent anywhere until "Create").
+function generateStaffPassword(length = 14) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_!@#%';
+  for (;;) {
+    const buf = new Uint32Array(length);
+    crypto.getRandomValues(buf);
+    const pw = Array.from(buf, n => chars[n % chars.length]).join('');
+    if (staffPasswordOk(pw)) return pw;
+  }
+}
+
+function passwordFieldHtml(id) {
+  return `<div class="form-group"><label for="${id}">${st('tempPw')}</label>
+    <div class="pw-row"><input class="form-control" id="${id}" type="text" autocomplete="new-password" spellcheck="false"/>
+    <button type="button" class="btn btn-secondary" data-pw-gen="${id}">🎲 ${st('generate')}</button>
+    <button type="button" class="btn btn-secondary" data-pw-copy="${id}" aria-label="${st('copy')}">📋</button></div>
+    <div class="hint">${st('pwHint')}</div></div>`;
+}
+function wirePasswordField(id) {
+  const input = $(id);
+  input.value = generateStaffPassword();
+  modalContent.querySelector(`[data-pw-gen="${id}"]`).addEventListener('click', () => { input.value = generateStaffPassword(); });
+  modalContent.querySelector(`[data-pw-copy="${id}"]`).addEventListener('click', () => copyText(input.value));
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast(st('copied')); } catch (e) { /* no clipboard: the text is on screen to copy by hand */ }
+}
+
+async function renderStaff(reload = true) {
+  if (!session || session.role !== 'owner') { navigate('dashboard'); return; }
+  mainContent.innerHTML = `
+    <div class="page-header page-header-row" style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px">
+      <div><h1>${st('title')}</h1><p>${st('intro')}</p></div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <div class="range-switch" role="group" aria-label="Language / Язык" style="margin:0">
+          <button type="button" data-staff-lang="ru" aria-pressed="${staffLang === 'ru'}">RU</button>
+          <button type="button" data-staff-lang="en" aria-pressed="${staffLang === 'en'}">EN</button>
+        </div>
+        <button class="btn btn-primary" id="addStaffBtn">${st('add')}</button>
+      </div>
+    </div>
+    <div id="staffList"><span class="loading-inline"><span class="spinner"></span>${st('loading')}</span></div>`;
+  mainContent.querySelectorAll('[data-staff-lang]').forEach(b => b.addEventListener('click', () => {
+    staffLang = b.dataset.staffLang;
+    try { localStorage.setItem('adminStaffLang', staffLang); } catch (e) { /* private mode */ }
+    renderStaff(false);
+  }));
+  $('addStaffBtn').addEventListener('click', openAddStaffModal);
+  $('staffList').addEventListener('click', onStaffListClick);
+  $('staffList').addEventListener('change', onStaffListChange);
+  if (reload) await loadStaff();
+  else drawStaff(); // switching language redraws without asking the server again
+}
+
+async function loadStaff() {
+  const { data, error } = await api('GET', 'admin/staff/');
+  if (!$('staffList')) return;
+  if (error) { $('staffList').textContent = staffLang === 'en' && error.detail_en ? error.detail_en : errorMessage(error); return; }
+  staffRows = data || [];
+  drawStaff();
+}
+
+function drawStaff() {
+  const box = $('staffList');
+  if (!box) return;
+  if (!staffRows.length) {
+    box.innerHTML = `<div class="card"><div class="empty-state"><div class="icon">🔑</div><h3>${st('empty')}</h3></div></div>`;
+    return;
+  }
+  const locale = staffLang === 'en' ? 'en-GB' : 'ru-RU';
+  box.innerHTML = `<div class="card"><div class="table-wrap"><table><thead><tr>
+      <th>${st('name')}</th><th>${st('email')}</th><th>${st('role')}</th><th>${st('status')}</th><th>${st('created')}</th><th>${st('actions')}</th>
+    </tr></thead><tbody>` + staffRows.map(r => {
+      const status = !r.has_account ? `<span class="badge badge-gray">${st('noAccount')}</span>`
+        : r.is_active ? `<span class="badge badge-green">${st('active')}</span>` : `<span class="badge badge-warn">${st('disabled')}</span>`;
+      const roleBadge = `<span class="badge ${r.role === 'owner' ? 'badge-gold' : 'badge-blue'}">${st(r.role)}</span>`
+        + (r.is_superuser ? ` <span class="badge badge-purple">${st('superuser')}</span>` : '');
+      let actions;
+      if (r.is_superuser || r.id === null) {
+        actions = `<span class="muted" style="font-size:.8rem">${st('superNote')}</span>`;
+      } else {
+        actions = `<div class="staff-actions">
+          <select class="form-control" data-staff-role="${r.id}" aria-label="${st('role')}">
+            <option value="editor" ${r.role === 'editor' ? 'selected' : ''}>${st('editor')}</option>
+            <option value="owner" ${r.role === 'owner' ? 'selected' : ''}>${st('owner')}</option>
+          </select>
+          ${r.has_account ? `<button class="btn btn-sm btn-secondary" data-staff-act="toggle" data-id="${r.id}">${r.is_active ? st('disable') : st('enable')}</button>
+          <button class="btn btn-sm btn-secondary" data-staff-act="password" data-id="${r.id}">${st('resetPw')}</button>` : ''}
+          <button class="btn btn-sm btn-danger" data-staff-act="delete" data-id="${r.id}" aria-label="${st('del')}">🗑</button>
+        </div>`;
+      }
+      return `<tr>
+        <td style="color:var(--text);font-weight:600">${esc(r.full_name || '—')}${r.is_you ? ` <span class="muted" style="font-weight:400">(${st('you')})</span>` : ''}</td>
+        <td>${esc(r.email)}</td>
+        <td>${roleBadge}</td>
+        <td>${status}</td>
+        <td style="white-space:nowrap">${new Date(r.created_at).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
+        <td>${actions}</td>
+      </tr>`;
+    }).join('') + '</tbody></table></div></div>';
+}
+
+function staffRow(id) { return staffRows.find(r => r.id === Number(id)); }
+
+async function onStaffListChange(e) {
+  const sel = e.target.closest('[data-staff-role]');
+  if (!sel) return;
+  const r = staffRow(sel.dataset.staffRole);
+  if (!r) return;
+  if (r.is_you && sel.value !== 'owner' && !confirm(st('confirmDemoteSelf'))) { sel.value = r.role; return; }
+  sel.disabled = true;
+  const { error } = await api('PATCH', `admin/staff/${r.id}/`, { role: sel.value });
+  if (error) { staffError(error); sel.value = r.role; sel.disabled = false; return; }
+  toast(st('roleChanged'));
+  if (r.is_you && sel.value !== 'owner') { session.role = sel.value; showApp(); return; }
+  loadStaff();
+}
+
+async function onStaffListClick(e) {
+  const btn = e.target.closest('[data-staff-act]');
+  if (!btn) return;
+  const r = staffRow(btn.dataset.id);
+  if (!r) return;
+  const act = btn.dataset.staffAct;
+  if (act === 'toggle') {
+    if (r.is_you && r.is_active && !confirm(st('confirmDisableSelf'))) return;
+    const { error } = await api('PATCH', `admin/staff/${r.id}/`, { is_active: !r.is_active });
+    if (error) { staffError(error); return; }
+    toast(r.is_active ? st('disabledOk') : st('enabledOk'));
+    if (r.is_you && r.is_active) { session = null; appLayout.style.display = 'none'; loginWrap.style.display = 'flex'; return; }
+    loadStaff();
+  } else if (act === 'password') {
+    openResetPasswordModal(r);
+  } else if (act === 'delete') {
+    openDeleteStaffModal(r);
+  }
+}
+
+function openAddStaffModal() {
+  openModal(`
+    <div class="modal-title">${st('newTitle')}<button class="modal-close" onclick="closeModal()" aria-label="${st('cancel')}">✕</button></div>
+    <div class="form-group"><label for="sName">${st('name')}</label><input class="form-control" id="sName" autocomplete="off"/></div>
+    <div class="form-group"><label for="sEmail">${st('email')}</label><input class="form-control" id="sEmail" type="email" autocomplete="off" spellcheck="false"/></div>
+    ${passwordFieldHtml('sPassword')}
+    <div class="form-group"><label for="sRole">${st('role')}</label>
+      <select class="form-control" id="sRole"><option value="editor">${st('editor')}</option><option value="owner">${st('owner')}</option></select></div>
+    <div class="form-error" id="sError" role="alert"></div>
+    <div class="modal-actions"><button class="btn btn-secondary" onclick="closeModal()">${st('cancel')}</button><button class="btn btn-dark" id="saveStaffBtn">${st('create')}</button></div>
+  `);
+  wirePasswordField('sPassword');
+  $('saveStaffBtn').addEventListener('click', saveNewStaff);
+  $('sName').focus();
+}
+
+function showFormError(id, msg) { const el = $(id); el.textContent = msg; el.style.display = msg ? 'block' : 'none'; }
+
+async function saveNewStaff() {
+  const body = { full_name: $('sName').value.trim(), email: $('sEmail').value.trim().toLowerCase(), password: $('sPassword').value, role: $('sRole').value };
+  if (!body.full_name) return showFormError('sError', st('errName'));
+  if (!staffEmailOk(body.email)) return showFormError('sError', st('errEmail'));
+  if (!staffPasswordOk(body.password, body.email)) return showFormError('sError', st('errPw'));
+  showFormError('sError', '');
+  const { data, error } = await api('POST', 'admin/staff/', body);
+  if (error) {
+    if (error.cancelled) return;
+    showFormError('sError', staffLang === 'en' && error.detail_en ? error.detail_en : errorMessage(error));
+    return;
+  }
+  toast(st('created_ok'));
+  showCredentials(st('created_ok'), data.email, body.password);
+  loadStaff();
+}
+
+// Shown once after create / reset, so the owner can hand the details over.
+function showCredentials(title, email, password) {
+  const link = location.origin + '/admin.html';
+  openModal(`
+    <div class="modal-title">✅ ${esc(title)}<button class="modal-close" onclick="closeModal()" aria-label="${st('close')}">✕</button></div>
+    <p style="font-size:.88rem;margin-bottom:12px">${st('handOver')}</p>
+    <div class="cred-box" id="credBox">${st('login')}: ${esc(link)}<br>${st('email')}: ${esc(email)}<br>${st('password')}: ${esc(password)}</div>
+    <div class="modal-actions"><button class="btn btn-secondary" id="copyCredBtn">📋 ${st('copy')}</button><button class="btn btn-dark" onclick="closeModal()">${st('close')}</button></div>
+  `);
+  $('copyCredBtn').addEventListener('click', () => copyText(`${st('login')}: ${link}\n${st('email')}: ${email}\n${st('password')}: ${password}`));
+}
+
+function openResetPasswordModal(r) {
+  openModal(`
+    <div class="modal-title">${st('resetTitle')} ${esc(r.email)}<button class="modal-close" onclick="closeModal()" aria-label="${st('cancel')}">✕</button></div>
+    ${passwordFieldHtml('rPassword')}
+    <div class="form-error" id="rError" role="alert"></div>
+    <div class="modal-actions"><button class="btn btn-secondary" onclick="closeModal()">${st('cancel')}</button><button class="btn btn-dark" id="savePwBtn">${st('save')}</button></div>
+  `);
+  wirePasswordField('rPassword');
+  $('savePwBtn').addEventListener('click', async () => {
+    const password = $('rPassword').value;
+    if (!staffPasswordOk(password, r.email)) return showFormError('rError', st('errPw'));
+    showFormError('rError', '');
+    const { error } = await api('POST', `admin/staff/${r.id}/password/`, { password });
+    if (error) { if (!error.cancelled) showFormError('rError', staffLang === 'en' && error.detail_en ? error.detail_en : errorMessage(error)); return; }
+    toast(st('pwChanged'));
+    showCredentials(st('pwChanged'), r.email, password);
+  });
+}
+
+function openDeleteStaffModal(r) {
+  openModal(`
+    <div class="modal-title">${st('delTitle')}<button class="modal-close" onclick="closeModal()" aria-label="${st('cancel')}">✕</button></div>
+    <p style="font-size:.88rem;margin-bottom:12px">${st('delText')} <b>${esc(r.email)}</b></p>
+    <div class="form-group"><input class="form-control" id="delConfirm" autocomplete="off" spellcheck="false" placeholder="${esc(r.email)}"/></div>
+    <div class="form-error" id="dError" role="alert"></div>
+    <div class="modal-actions"><button class="btn btn-secondary" onclick="closeModal()">${st('cancel')}</button><button class="btn btn-danger" id="delStaffBtn" disabled>${st('delBtn')}</button></div>
+  `);
+  const input = $('delConfirm');
+  input.addEventListener('input', () => { $('delStaffBtn').disabled = input.value.trim().toLowerCase() !== r.email; });
+  input.focus();
+  $('delStaffBtn').addEventListener('click', async () => {
+    const { error } = await api('DELETE', `admin/staff/${r.id}/`, { confirm_email: input.value.trim().toLowerCase() });
+    if (error) { if (!error.cancelled) showFormError('dError', staffLang === 'en' && error.detail_en ? error.detail_en : errorMessage(error)); return; }
+    toast(st('deleted'));
+    closeModal();
+    loadStaff();
+  });
 }
 
 // ── Expose globals for inline onclick handlers ──

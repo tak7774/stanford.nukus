@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import staff_views, views
 
 urlpatterns = [
     # Public website
@@ -40,4 +40,7 @@ urlpatterns = [
     path("admin/teachers/", views.AdminTeacherList.as_view()),
     path("admin/teachers/reorder/", views.AdminTeacherReorder.as_view()),
     path("admin/teachers/<int:pk>/", views.AdminTeacherDetail.as_view()),
+    path("admin/staff/", staff_views.StaffList.as_view()),
+    path("admin/staff/<int:pk>/", staff_views.StaffDetail.as_view()),
+    path("admin/staff/<int:pk>/password/", staff_views.StaffPassword.as_view()),
 ]

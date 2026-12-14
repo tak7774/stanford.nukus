@@ -6,3 +6,22 @@ backend/.env
 backend/db.sqlite3
 .vercel
 backend/.env.txt
+
+# Saved web pages (browser "Save page as…")
+*_files/
+*Supabase*.html
+*.mhtml
+*.webarchive
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local databases
+*.sqlite3
+*.sqlite3-journal
+*.db
+*.dump
