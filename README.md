@@ -127,6 +127,7 @@ requirements.txt                      → Python packages (used by Vercel)
 | GET | `/api/admin/analytics/` | staff: visitors, views, registrations, conversion, daily series |
 | GET | `/api/admin/mock-board/?tab=upcoming\|taken\|completed` | staff: students per tab |
 | POST | `/api/admin/exam-registrations/<id>/publish/` (`/unpublish/` = owner only) | staff: the «Завершено» button |
+| GET/POST, PATCH/DELETE, POST | `/api/admin/staff/`, `/api/admin/staff/<id>/`, `/api/admin/staff/<id>/password/` | **owner only**: staff accounts (create, role, disable/enable, reset password, delete with `confirm_email`). Never removes/disables/demotes the last active owner (`409 LAST_OWNER`). Rules: `backend/core/staff_rules.py` |
 | — | `/api/django-admin/` | Django's built-in admin (backup tool) |
 
 The gallery page was removed (News covers it). The `gallery_photos` table is kept
@@ -158,8 +159,10 @@ With `DATABASE_URL` empty, a local SQLite test database is used.
 .venv\Scripts\python manage.py createsuperuser
 ```
 
-Use your email as the username and email. Add editors from
-`/api/django-admin/` (Users → add; then Staff roles → add their email).
+Use your email as the username and email. Add everyone else from
+admin.html → «Сотрудники · Staff» (owners only). `/api/django-admin/` still works as a backup.
+
+The whole database schema as plain SQL, and what is Supabase-specific: see `db/README.md`.
 
 ## Vercel environment variables
 

@@ -431,6 +431,8 @@ class LoginView(APIView):
         username = account.get_username() if account else email
         user = authenticate(request, username=username, password=password)
         if user is None:
+            if account is not None and not account.is_active and account.check_password(password):
+                return Response({"detail": "Аккаунт отключён. Обратитесь к владельцу."}, status=403)
             return Response({"detail": "Неверный email или пароль"}, status=400)
         if get_role(user) is None:
             return Response(
