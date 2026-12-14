@@ -1,18 +1,23 @@
--- 0007 — PROPOSED, NOT YET APPLIED to the live database. Review, then run once in
--- Supabase → SQL Editor (or psql). Safe to run more than once.
+-- 0007 — PROPOSED, NOT YET APPLIED to the live database.
+-- Dry run first: 0007_DRYRUN_hardening.sql (same changes, ends with ROLLBACK).
+-- Undo after applying: 0007_ROLLBACK_hardening.sql.
 --
--- Nothing on the website depends on it; it adds a second layer of protection:
---   1. staff_roles: role limited to owner/editor, email required and unique (any case).
---      (The Staff page already enforces this in code; this makes the database refuse it too.)
---   2. SUPABASE ONLY (skip on plain PostgreSQL): take away the REST API roles' table
---      grants and function access. Today only "RLS on, no policy" blocks them on the
---      Django tables (auth_user = password hashes, django_session = logins).
---      The site never uses those roles, so nothing breaks.
+-- Checked read-only on 14 Dec 2026 against the live database:
+--   * Django connects as role `postgres` (the table owner). Nothing here changes `postgres`.
+--   * No code calls Supabase's REST API or uses the anon key (only `/api/...` → Django).
+--   * staff_roles: 1 row, 0 empty emails/roles, 0 unknown roles, 0 duplicate emails
+--     (any letter case) → the new rules below fit the existing data.
+--
+-- What it does:
+--   1. staff_roles: email and role required, role only owner/editor, one row per email (any case).
+--   2. SUPABASE ONLY (skip on plain PostgreSQL): remove every grant the REST API roles
+--      anon/authenticated still have (20 tables, 27 sequences, 3 functions), also for tables
+--      Django creates later. Today only "RLS on, no policy" blocks them.
+--      service_role is left as it is (its key is not used anywhere; never put it in the repo).
 
 begin;
 
--- ── 1. staff_roles (plain PostgreSQL) ──
--- Fails with a clear message if existing rows break a rule; fix those rows first.
+-- ── 1. staff_roles ──
 do $$
 begin
   if exists (select 1 from staff_roles where email is null or role is null or role not in ('owner', 'editor')) then
@@ -33,16 +38,15 @@ begin
 end $$;
 create unique index if not exists staff_roles_email_lower_key on staff_roles (lower(email));
 
--- ── 2. Supabase only: close the unused REST API side door completely ──
+-- ── 2. Supabase only: no REST API access at all ──
 revoke all on all tables in schema public from anon, authenticated;
 revoke all on all sequences in schema public from anon, authenticated;
 revoke execute on function public.is_owner(), public.is_staff(), public.get_exam_seat_counts() from public, anon, authenticated;
--- New tables Django creates later get no grants for these roles either.
 alter default privileges for role postgres in schema public revoke all on tables from anon, authenticated;
 alter default privileges for role postgres in schema public revoke all on sequences from anon, authenticated;
-alter default privileges for role postgres in schema public revoke execute on functions from public, anon, authenticated;
+alter default privileges for role postgres in schema public revoke execute on functions from anon, authenticated;
 
--- Advisor warning "function search path mutable":
+-- Supabase advisor warning "function search path mutable":
 alter function public.exam_registrations_set_ticket_no() set search_path = public;
 
 commit;
